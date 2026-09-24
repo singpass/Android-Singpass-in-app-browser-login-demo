@@ -170,7 +170,7 @@ class MainActivityViewModel(
                         _authState.tryEmit(LaunchAuthState.LOGGED_OUT)
                     } else {
                         val jwt = JWT.from(sessionToken)
-                        jwt.expiresAt?.epochSeconds?.run {
+                        jwt.expiresAt?.toEpochMilliseconds()?.run {
                             if (this < System.currentTimeMillis()) {
                                 App.toastMessage("Local login", getApplication())
                                 val verifyTokenResult = verifySessionToken(sessionToken)
