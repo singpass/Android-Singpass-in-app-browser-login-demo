@@ -3,6 +3,13 @@ pluginManagement {
         google()
         mavenCentral()
         gradlePluginPortal()
+        maven {
+            url "https://developer.huawei.com/repo/"
+            content {
+                includeGroup("com.huawei.agconnect")
+            }
+        }
+
     }
 }
 plugins {
@@ -14,8 +21,13 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Huawei AppGallery Connect (App Linking SDK) repository
+        maven { url 'https://developer.huawei.com/repo/' }
     }
 }
 rootProject.name = "Android-Singpass-in-app-browser-login-demo"
 include ':app'
 include ':login'
+include ':tokenProvider:api'
+include ':tokenProvider:firebase'
+include ':tokenProvider:huawei'

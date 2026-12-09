@@ -49,15 +49,10 @@ object SingpassLoginDatastore {
     internal suspend fun clearDataStore(context: Context): Boolean {
         return try {
             context.singpassLoginParamDataStore.updateData {
-                LoginParams.SingpassLoginParam(
-                    nonce = "",
-                    state = "",
-                    codeChallenge = "",
-                    codeChallengeMethod = "",
-                    scope = "",
+                LoginParams.SingpassFapiLoginParam(
+                    requestUri = "",
                     clientId = "",
-                    redirectUri = "www.singpass.gov.sg".toUri(),
-                    useAppAuthAlways = false
+                    redirectUri = "www.singpass.gov.sg".toUri()
                 )
             }
             true

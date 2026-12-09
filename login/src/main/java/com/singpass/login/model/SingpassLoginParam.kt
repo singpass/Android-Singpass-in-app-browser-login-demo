@@ -10,14 +10,8 @@ import androidx.datastore.core.Serializer
 import com.singpass.login.util.UriSerializer
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
-import kotlinx.serialization.descriptors.PrimitiveKind
-import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
-import kotlinx.serialization.descriptors.SerialDescriptor
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import java.io.InputStream
@@ -29,29 +23,11 @@ sealed class LoginParams : Parcelable {
 
     @Keep
     @Serializable
-    data class SingpassLoginParam(
-//    these are for non-fapi flow
-        val nonce: String,
-        val state: String,
-        val codeChallenge: String,
-        val codeChallengeMethod: String,
-        val scope: String,
-        val clientId: String,
-        @Serializable(with = UriSerializer::class) val redirectUri: Uri,
-        val useAppAuthAlways: Boolean = false,
-        @param:ColorInt val customTabAppBarColor: Int? = null,
-        @param:ColorInt val customTabAppBarColorDark: Int? = null,
-        @param:ColorInt val customTabNavigationBarColor: Int? = null,
-        @param:ColorInt val customTabNavigationBarColorDark: Int? = null
-    ) : LoginParams()
-
-    @Keep
-    @Serializable
     data class SingpassFapiLoginParam(
-        val useAppAuthAlways: Boolean = false,
         val requestUri: String,
         val clientId: String,
-        @Serializable(with = UriSerializer::class) val redirectUri: Uri = "www.singpass.gov.sg".toUri(),
+        @Serializable(with = UriSerializer::class) val redirectUri: Uri = "stg-app.singpass.gov.sg".toUri(),
+        val state: String? = null,
         @param:ColorInt val customTabAppBarColor: Int? = null,
         @param:ColorInt val customTabAppBarColorDark: Int? = null,
         @param:ColorInt val customTabNavigationBarColor: Int? = null,
@@ -61,7 +37,11 @@ sealed class LoginParams : Parcelable {
     object LoginParamsSerializer : Serializer<LoginParams?> {
         val Json = Json { ignoreUnknownKeys = true }
 
-        override val defaultValue: SingpassFapiLoginParam = SingpassFapiLoginParam(false, "", "", "www.singpass.gov.sg".toUri())
+        override val defaultValue: SingpassFapiLoginParam = SingpassFapiLoginParam(
+            requestUri = "",
+            clientId = "",
+            redirectUri = "www.singpass.gov.sg".toUri()
+        )
 
         @OptIn(ExperimentalSerializationApi::class)
         override suspend fun readFrom(input: InputStream): LoginParams? {
@@ -69,7 +49,6 @@ sealed class LoginParams : Parcelable {
                 Json.decodeFromStream(serializer(), input)
             } catch (serialization: SerializationException) {
                 Log.w("SingpassLoginParamSerializer", "Unable to read LoginParams: ${serialization.message}")
-                //            throw CorruptionException("Unable to read SingpassLoginParam", serialization)
                 null
             }
         }
@@ -81,6 +60,4 @@ sealed class LoginParams : Parcelable {
             )
         }
     }
-
 }
-

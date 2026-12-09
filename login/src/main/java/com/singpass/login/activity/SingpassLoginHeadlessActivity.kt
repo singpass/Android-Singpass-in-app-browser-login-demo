@@ -1,12 +1,12 @@
 package com.singpass.login.activity
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.browser.auth.AuthTabIntent
 import androidx.core.content.IntentCompat
@@ -15,37 +15,83 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.huawei.agconnect.applinking.AGConnectAppLinking
+import com.singpass.login.BuildConfig
 import com.singpass.login.model.AuthState
 import com.singpass.login.model.LoginParams
 import com.singpass.login.model.SingpassLoginResult
 import com.singpass.login.util.SingpassLoginDatastore
 import com.singpass.login.viewmodel.SingpassLoginHeadlessActivityViewModel
 import kotlinx.coroutines.launch
-import net.openid.appauth.AuthorizationException
-import net.openid.appauth.AuthorizationResponse
 
 class SingpassLoginHeadlessActivity : ComponentActivity() {
 
     private val viewModel: SingpassLoginHeadlessActivityViewModel by viewModels()
 
-    private lateinit var authActivityLauncher: ActivityResultLauncher<Intent>
     private lateinit var authTabActivityLauncher: ActivityResultLauncher<Intent>
 
-    private fun checkIfIntentIsAuthTab() {
+    private var isResolvingHuaweiAppLink = false
+    private var hasLaunchedBrowser = false
 
-        val redirectUriHost = when(val params = viewModel.getAuthorizationParams()) {
+    private fun checkIfIntentIsAuthTab(): Boolean {
+
+        val redirectUriHost = when (val params = viewModel.getAuthorizationParams()) {
             is LoginParams.SingpassFapiLoginParam -> params.redirectUri.host
-            is LoginParams.SingpassLoginParam -> params.redirectUri.host
             null -> null
         }
 
         if (intent != null && !redirectUriHost.isNullOrBlank()) {
-            val data = intent.data ?: return
-            val host = data.host ?: return
+            val data = intent.data ?: return false
+            val host = data.host ?: return false
             if (host.startsWith(redirectUriHost)) {
                 handleAuthTabUri(data, true)
+                return true
             }
         }
+        return false
+    }
+
+    /**
+     * Huawei Browser does not honour Android App Links verification, so https redirects are
+     * delivered through Huawei AppGallery Connect App Linking instead. Resolve the link with the
+     * App Linking SDK and use the resolved deep link (falling back to the raw intent data).
+     *
+     * @return true if the intent is a VIEW redirect that is being resolved asynchronously.
+     */
+    private fun resolveHuaweiAppLinkIfNeeded(): Boolean {
+        val currentIntent = intent ?: return false
+        if (currentIntent.action != Intent.ACTION_VIEW || currentIntent.data == null) return false
+        if (currentIntent.hasExtra(SINGPASS_LOGIN_PARAM)) return false
+
+        isResolvingHuaweiAppLink = true
+        val rawUri = currentIntent.data
+
+        try {
+            AGConnectAppLinking.getInstance().getAppLinking(this)
+                .addOnSuccessListener { resolvedLinkData ->
+
+                    Log.d("HuaweiAppLinking", "raw uri = $rawUri")
+
+                    val deepLink = resolvedLinkData?.deepLink ?: rawUri
+                    Log.d("HuaweiAppLinking", "resolved deep link = $deepLink")
+                    if (deepLink != null) {
+                        handleAuthTabUri(deepLink, true)
+                    } else {
+                        finishWithError("App Linking deep link is null!")
+                    }
+                }
+                .addOnFailureListener { e ->
+                    Log.e("HuaweiAppLinking", "getAppLinking failed", e)
+                    rawUri?.let { handleAuthTabUri(it, true) }
+                        ?: finishWithError(e.message ?: "App Linking failed!")
+                }
+        } catch (e: Exception) {
+            // AGConnect not initialised (e.g. agconnect-services.json missing) - use raw uri.
+            Log.e("HuaweiAppLinking", "App Linking unavailable", e)
+            rawUri?.let { handleAuthTabUri(it, true) }
+                ?: finishWithError(e.message ?: "App Linking unavailable!")
+        }
+        return true
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,13 +100,16 @@ class SingpassLoginHeadlessActivity : ComponentActivity() {
         WindowCompat.enableEdgeToEdge(window)
         ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { v, insets -> insets }
 
-        checkIfIntentIsAuthTab()
+        if (checkIfIntentIsAuthTab() || resolveHuaweiAppLinkIfNeeded()) {
+            // Redirect handled directly or being resolved asynchronously via Huawei App Linking.
+            return
+        }
+
+        hasLaunchedBrowser = savedInstanceState?.getBoolean(KEY_HAS_LAUNCHED_BROWSER, false) ?: false
 
         createAuthTabActivityResultLauncher()
-        createAppAuthActivityResultLauncher()
-        createCustomTabActivityResultLauncher()
 
-        val singpassLoginParams = IntentCompat.getParcelableExtra(intent,SINGPASS_LOGIN_PARAM, LoginParams::class.java)
+        val singpassLoginParams = IntentCompat.getParcelableExtra(intent, SINGPASS_LOGIN_PARAM, LoginParams::class.java)
 
         viewModel.createCustomTabColorSchemes(singpassLoginParams)
         viewModel.createAuthTabColorSchemes(singpassLoginParams)
@@ -74,12 +123,37 @@ class SingpassLoginHeadlessActivity : ComponentActivity() {
                 repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     viewModel.authState.collect {
                         when (it) {
-                            is AuthState.AppAuth if (!it.consumed) -> {
+                            is AuthState.ExternalBrowser if (!it.consumed) -> {
                                 viewModel.consumeAuthEvents()
-                                authActivityLauncher.launch(it.customTabsIntent)
+                                if (BuildConfig.DEBUG) {
+                                    Log.d("SingpassAuthUrl", "Launching Default Browser URL: ${it.authorizationEndpointUri}")
+                                }
+                                try {
+                                    hasLaunchedBrowser = true
+                                    startActivity(it.browserIntent)
+                                } catch (_: ActivityNotFoundException) {
+                                    hasLaunchedBrowser = false
+                                    finishWithError("No suitable web browser found!")
+                                }
+                            }
+                            is AuthState.CustomTab if (!it.consumed) -> {
+                                viewModel.consumeAuthEvents()
+                                if (BuildConfig.DEBUG) {
+                                    Log.d("SingpassAuthUrl", "Launching CustomTab URL: ${it.authorizationEndpointUri}")
+                                }
+                                try {
+                                    hasLaunchedBrowser = true
+                                    it.customTabsIntent.launchUrl(this@SingpassLoginHeadlessActivity, it.authorizationEndpointUri)
+                                } catch (_: ActivityNotFoundException) {
+                                    hasLaunchedBrowser = false
+                                    finishWithError("No suitable web browser found!")
+                                }
                             }
                             is AuthState.AuthTab if (!it.consumed) -> {
                                 viewModel.consumeAuthEvents()
+                                if (BuildConfig.DEBUG) {
+                                    Log.d("SingpassAuthUrl", "Launching AuthTab URL: ${it.authorizationEndpointUri}")
+                                }
                                 it.authTabIntent.launch(
                                     authTabActivityLauncher,
                                     it.authorizationEndpointUri,
@@ -94,6 +168,24 @@ class SingpassLoginHeadlessActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_HAS_LAUNCHED_BROWSER, hasLaunchedBrowser)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (hasLaunchedBrowser) {
+            hasLaunchedBrowser = false
+            val codeState = SingpassLoginDatastore.getMemoryCodeState()
+            if (codeState != null) {
+                finishWithSuccess(state = codeState.second, code = codeState.first)
+            } else {
+                finishWithError("User cancelled!")
             }
         }
     }
@@ -128,99 +220,6 @@ class SingpassLoginHeadlessActivity : ComponentActivity() {
         }
     }
 
-    private fun createAppAuthActivityResultLauncher() {
-        authActivityLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            val data = it.data
-            if (data != null) {
-                val resp = AuthorizationResponse.fromIntent(data)
-                val ex = AuthorizationException.fromIntent(data)
-
-                if (ex != null) {
-                    Log.d("ActivityResult", "exception message = ${ex.message}")
-                    Log.d("ActivityResult", "exception code = ${ex.code}")
-                    Log.d("ActivityResult", "exception errorDescription = ${ex.errorDescription}")
-                    Log.d("ActivityResult", "exception errorUri = ${ex.errorUri}")
-                    Log.d("ActivityResult", "exception type = ${ex.type}")
-                    Log.d("ActivityResult", "exception toJsonString = ${ex.toJsonString()}")
-
-                    finishWithError(ex.errorDescription ?: ex.message ?: ex.error ?: "error code: ${ex.code}, type: ${ex.type}")
-                    return@registerForActivityResult
-                }
-
-                if (resp != null) {
-
-                    val code = resp.authorizationCode
-
-                    if (code.isNullOrBlank()) {
-                        finishWithError("code is missing!")
-                        return@registerForActivityResult
-                    }
-
-                    val state = resp.state
-
-                    if (state.isNullOrBlank()) {
-                        finishWithError("state is missing!")
-                        return@registerForActivityResult
-                    }
-
-                    finishWithSuccess(
-                        state = state,
-                        code = code
-                    )
-                } else {
-                    finishWithError("Response is null!")
-                }
-            }
-        }
-    }
-
-    private fun createCustomTabActivityResultLauncher() {
-        authActivityLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            val data = it.data
-            if (data != null) {
-                val resp = AuthorizationResponse.fromIntent(data)
-                val ex = AuthorizationException.fromIntent(data)
-
-                if (ex != null) {
-                    Log.d("ActivityResult", "exception message = ${ex.message}")
-                    Log.d("ActivityResult", "exception code = ${ex.code}")
-                    Log.d("ActivityResult", "exception errorDescription = ${ex.errorDescription}")
-                    Log.d("ActivityResult", "exception errorUri = ${ex.errorUri}")
-                    Log.d("ActivityResult", "exception type = ${ex.type}")
-                    Log.d("ActivityResult", "exception toJsonString = ${ex.toJsonString()}")
-
-                    finishWithError(ex.errorDescription ?: ex.message ?: ex.error ?: "error code: ${ex.code}, type: ${ex.type}")
-                    return@registerForActivityResult
-                }
-
-                if (resp != null) {
-
-                    val code = resp.authorizationCode
-
-                    if (code.isNullOrBlank()) {
-                        finishWithError("code is missing!")
-                        return@registerForActivityResult
-                    }
-
-                    val state = resp.state
-
-                    if (state.isNullOrBlank()) {
-                        finishWithError("state is missing!")
-                        return@registerForActivityResult
-                    }
-
-                    finishWithSuccess(
-                        state = state,
-                        code = code
-                    )
-
-                } else {
-                    finishWithError("Response is null!")
-                }
-            }
-        }
-    }
-
     private fun finishWithError(error: String) {
         val resultIntent = Intent().apply {
             putExtra(SINGPASS_AUTH_RESULT, SingpassLoginResult.createErrorObject(error))
@@ -249,6 +248,7 @@ class SingpassLoginHeadlessActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (isResolvingHuaweiAppLink || hasLaunchedBrowser) return
         viewModel.startSingpassAuthorizationFlow()
     }
 
@@ -256,6 +256,7 @@ class SingpassLoginHeadlessActivity : ComponentActivity() {
         val code = uri.getQueryParameter("code")
 
         if (code.isNullOrBlank()) {
+            Log.d("handleAuthTabUri", "code is missing!")
             finishWithError("code is missing!")
             return
         }
@@ -263,6 +264,7 @@ class SingpassLoginHeadlessActivity : ComponentActivity() {
         val state = uri.getQueryParameter("state")
 
         if (state.isNullOrBlank()) {
+            Log.d("handleAuthTabUri", "state is missing!")
             finishWithError("state is missing!")
             return
         }
@@ -271,6 +273,8 @@ class SingpassLoginHeadlessActivity : ComponentActivity() {
             SingpassLoginDatastore.authCodeStateMemoryStore = code to state
         }
 
+        Log.d("handleAuthTabUri", "finishWithSuccess: code:$code, state:$state")
+
         finishWithSuccess(
             state = state,
             code = code
@@ -278,7 +282,8 @@ class SingpassLoginHeadlessActivity : ComponentActivity() {
     }
 
     companion object {
-        internal const val SINGPASS_LOGIN_PARAM = "SINGPASS_LOGIN_PARAM"
-        internal const val SINGPASS_AUTH_RESULT = "SINGPASS_AUTH_RESULT"
+        const val SINGPASS_LOGIN_PARAM = "singpass_login_param"
+        const val SINGPASS_AUTH_RESULT = "singpass_auth_result"
+        private const val KEY_HAS_LAUNCHED_BROWSER = "has_launched_browser"
     }
 }

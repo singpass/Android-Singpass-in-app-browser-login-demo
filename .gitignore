@@ -19,3 +19,10 @@ keystore.props.file
 /.idea/**
 /gradle/wrapper/gradle-wrapper.jar
 /app/google-services.json
+/app/agconnect-services.json
+/tokenProvider/api/build/
+/tokenProvider/huawei/build/
+/tokenProvider/firebase/build/
+.claude/
+.kotlin/
+/applink-test/

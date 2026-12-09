@@ -1,14 +1,8 @@
 <resources>
     <string name="app_name">Singpass Login Demo</string>
 
-    <string name="custom_scheme">sg.gov.singpass.app</string>
-    <string name="custom_scheme_redirect_uri">sg.gov.singpass.app://ndisample.gov.sg/rp/sample</string>
-    <string name="redirect_uri">https://app.singpass.gov.sg/rp/sample</string>
-
-    <string name="auth_tab_redirect_uri">https://app.singpass.gov.sg/rp/sample/authtab</string>
-    <string name="auth_tab_custom_scheme_redirect_uri">sg.gov.singpass.app://app.singpass.gov.sg/rp/sample/authtab</string>
-    <string name="auth_tab_redirect_host">app.singpass.gov.sg</string>
-    <string name="auth_tab_redirect_path">/rp/sample/authtab</string>
+    <string name="redirect_uri">https://stg-app.singpass.gov.sg/rp/sample</string>
+    <string name="huawei_redirect_uri">https://stg-app.singpass.gov.sg/rp/sample/huawei</string>
 
     <string name="client_assertion_type">urn:ietf:params:oauth:client-assertion-type:jwt-bearer</string>
 

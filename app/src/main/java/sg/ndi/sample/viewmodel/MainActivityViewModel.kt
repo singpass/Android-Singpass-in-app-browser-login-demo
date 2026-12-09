@@ -2,7 +2,6 @@ package sg.ndi.sample.viewmodel
 
 import android.app.Application
 import android.os.Build
-import android.util.Base64
 import android.util.Log
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
@@ -19,9 +18,6 @@ import com.appstractive.jwt.expiresAt
 import com.appstractive.jwt.from
 import com.appstractive.jwt.signatures.es256
 import com.appstractive.jwt.verify
-import com.google.firebase.Firebase
-import com.google.firebase.appcheck.appCheck
-import com.google.firebase.datastorage.getOrDefault
 import com.singpass.login.model.LoginParams
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
@@ -29,9 +25,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
-import net.openid.appauth.AuthorizationService
 import sg.ndi.sample.App
+import sg.ndi.sample.BuildConfig
 import sg.ndi.sample.R
 import sg.ndi.sample.dataStore
 import sg.ndi.sample.model.AUTH_TYPE
@@ -40,8 +35,8 @@ import sg.ndi.sample.model.SessionParametersResponse
 import sg.ndi.sample.utility.NdiOidcService
 import sg.ndi.sample.utility.PackageUtils
 import sg.ndi.sample.utility.RetrofitHelper
-import java.security.MessageDigest
-import java.security.SecureRandom
+import sg.ndi.tokenprovider.TokenProvider
+import sg.ndi.tokenprovider.TokenProviderFactory
 import java.util.Date
 import kotlin.time.toJavaInstant
 
@@ -50,9 +45,7 @@ class MainActivityViewModel(
     private val state: SavedStateHandle,
 ) : AndroidViewModel(app) {
 
-    private var authService: AuthorizationService? = null
-
-    private var pkceSessionParametersResponse: SessionParametersResponse? = null
+    private var fapiSessionParametersResponse: SessionParametersResponse.FapiPkceSessionParametersResponse? = null
 
     private val _authState: MutableStateFlow<LaunchAuthState> =
         MutableStateFlow(LaunchAuthState.INITIAL)
@@ -66,6 +59,19 @@ class MainActivityViewModel(
 
     fun updateSpmInstalledState() {
         _spmInstalledState.value = PackageUtils.isSpmInstalled(app)
+    }
+
+    private val redirectUri: String
+        get() = app.getString(
+            if (BuildConfig.FLAVOR == "huawei") {
+                R.string.huawei_redirect_uri
+            } else {
+                R.string.redirect_uri
+            }
+        )
+
+    private val tokenProvider: TokenProvider by lazy {
+        (app as? App)?.tokenProvider ?: TokenProviderFactory.create()
     }
 
     private val ndiOidcService: NdiOidcService by lazy {
@@ -139,17 +145,17 @@ class MainActivityViewModel(
 
             _authState.tryEmit(LaunchAuthState.INITIAL)
 
-            val sessionToken = app.dataStore.data.firstOrNull()?.getOrDefault(sessionTokenKey, "")
+            val sessionToken = app.dataStore.data.firstOrNull()?.get(sessionTokenKey).orEmpty()
 
-            if (sessionToken.isNullOrBlank()) {
+            if (sessionToken.isBlank()) {
                 _authState.tryEmit(LaunchAuthState.LOGGED_OUT)
             } else {
                 Log.d("init", sessionToken)
 
-                val appCheckToken = Firebase.appCheck.getAppCheckToken(false).await()
+                val attestationHeaders = tokenProvider.getToken(app).toHeaderMap()
 
-                val response = ndiOidcService.getAmIStilloggedIn(
-                    appCheckToken = appCheckToken.token,
+                val response = ndiOidcService.getAmIStillLoggedIn(
+                    attestationHeaders = attestationHeaders,
                     bearerToken = "Bearer $sessionToken"
                 )
 
@@ -202,7 +208,6 @@ class MainActivityViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        authService?.dispose()
         currentAuthType = AUTH_TYPE.SINGPASS
     }
 
@@ -247,28 +252,16 @@ class MainActivityViewModel(
         viewModelScope.launch(Dispatchers.IO + coroutineExceptionHandler) {
 
             _idTokenState.value = WAITING_ID_TOKEN_TEXT
-            val appCheckToken = Firebase.appCheck.getAppCheckToken(false).await()
+            val attestationHeaders = tokenProvider.getToken(app).toHeaderMap()
 
-            val response = when (val sessionParams = pkceSessionParametersResponse) {
-                is SessionParametersResponse.FapiPkceSessionParametersResponse -> {
-                    ndiOidcService.postFAPIAuthCode(
-                        appCheckToken = appCheckToken.token,
-                        code = code,
-                        state = sessionParams.state,
-                        nonce = sessionParams.nonce,
-                        redirectUri = app.getString(R.string.redirect_uri)
-                    )
-                }
-                is SessionParametersResponse.PkceSessionParametersResponse -> {
-                    ndiOidcService.postAuthCode(
-                        appCheckToken = appCheckToken.token,
-                        code = code,
-                        state = state,
-                        nonce = sessionParams.nonce,
-                        redirectUri = app.getString(R.string.redirect_uri)
-                    )
-                }
-                null -> null
+            val response = fapiSessionParametersResponse?.let { sessionParams ->
+                ndiOidcService.postFAPIAuthCode(
+                    attestationHeaders = attestationHeaders,
+                    code = code,
+                    state = sessionParams.state,
+                    nonce = sessionParams.nonce,
+                    redirectUri = redirectUri
+                )
             }
 
             if (response?.isSuccessful == true) {
@@ -328,39 +321,18 @@ class MainActivityViewModel(
         }
     }
 
-    private fun getCodeVerifier(): String {
-        val secureRandom = SecureRandom()
-        val code = ByteArray(64)
-        secureRandom.nextBytes(code)
-        return Base64.encodeToString(
-            code,
-            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
-        )
-    }
-
-    private fun getCodeChallenge(verifier: String): String {
-        val bytes = verifier.toByteArray()
-        val messageDigest = MessageDigest.getInstance("SHA-256")
-        messageDigest.update(bytes, 0, bytes.size)
-        val digest = messageDigest.digest()
-        return Base64.encodeToString(
-            digest,
-            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
-        )
-    }
-
-    fun getFapiRequestUri(authType: AUTH_TYPE = AUTH_TYPE.SINGPASS, appAuthOnly: Boolean) {
+    fun getFapiRequestUri(authType: AUTH_TYPE = AUTH_TYPE.SINGPASS) {
 
         currentAuthType = authType
 
         val coroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
             Log.e(
                 "getFapiRequestUri",
-                throwable.message ?: "error occurred during createAuthorizationServiceIntent",
+                throwable.message ?: "error occurred during getFapiRequestUri",
                 throwable
             )
             _buttonEnabledState.value = true
-            updateAuthCode(ERROR_AUTH_CODE_TEXT.format("Error createAuthorizationServiceIntent - (${throwable.message})"))
+            updateAuthCode(ERROR_AUTH_CODE_TEXT.format("Error getFapiRequestUri - (${throwable.message})"))
         }
 
         viewModelScope.launch(Dispatchers.IO + coroutineExceptionHandler) {
@@ -370,9 +342,7 @@ class MainActivityViewModel(
             updateAuthCode("Getting FAPI PKCE params...")
             _idTokenState.value = DEFAULT_ID_TOKEN_TEXT
 
-//            val codeVerifier = getCodeVerifier()
-//            val codeChallenge = getCodeChallenge(codeVerifier)
-            val appCheckToken = Firebase.appCheck.getAppCheckToken(false).await()
+            val attestationHeaders = tokenProvider.getToken(app).toHeaderMap()
             val clientId: String
 
             val response = when (authType) {
@@ -381,7 +351,7 @@ class MainActivityViewModel(
                     clientId = app.getString(R.string.userinfo_client_id)
 
                     ndiOidcService.getFAPIRequestUri(
-                        appCheckToken = appCheckToken.token,
+                        attestationHeaders = attestationHeaders,
                         authType = AUTH_TYPE.USERINFO
                     )
                 }
@@ -390,7 +360,7 @@ class MainActivityViewModel(
                     clientId = app.getString(R.string.client_id)
 
                     ndiOidcService.getFAPIRequestUri(
-                        appCheckToken = appCheckToken.token,
+                        attestationHeaders = attestationHeaders,
                         authType = AUTH_TYPE.SINGPASS
                     )
                 }
@@ -399,35 +369,34 @@ class MainActivityViewModel(
                     clientId = app.getString(R.string.sfv_client_id)
 
                     ndiOidcService.getFAPIRequestUri(
-                        appCheckToken = appCheckToken.token,
+                        attestationHeaders = attestationHeaders,
                         authType = AUTH_TYPE.SFV
                     )
                 }
             }
 
             if (response.isSuccessful) {
-                val _fapiPkceSessionParametersResponse = SessionParametersResponse.FapiPkceSessionParametersResponse.createInstance(
+                val fapiParams = SessionParametersResponse.FapiPkceSessionParametersResponse.createInstance(
                     fapiPkceSessionParametersResponse = response.body(),
                     authType = authType
                 )
 
-                pkceSessionParametersResponse = _fapiPkceSessionParametersResponse
+                fapiSessionParametersResponse = fapiParams
 
-                _fapiPkceSessionParametersResponse?.run {
+                fapiParams?.run {
                     _authState.tryEmit(
                         LaunchAuthState.LAUNCH(
                             singpassLoginParam = LoginParams.SingpassFapiLoginParam(
-                                useAppAuthAlways = appAuthOnly,
                                 requestUri = requestUri,
                                 clientId = clientId,
-                                redirectUri = app.getString(R.string.redirect_uri).toUri(),
+                                redirectUri = redirectUri.toUri(),
+                                state = state,
                                 customTabAppBarColor = ContextCompat.getColor(getApplication(), R.color.appbarcolor),
                                 customTabAppBarColorDark = ContextCompat.getColor(getApplication(), R.color.appbarcolordark),
                                 customTabNavigationBarColor = ContextCompat.getColor(getApplication(), R.color.appbarcolor),
                                 customTabNavigationBarColorDark = ContextCompat.getColor(getApplication(), R.color.appbarcolordark)
                             )
                         )
-
                     )
                 }
             } else {
@@ -437,108 +406,11 @@ class MainActivityViewModel(
         }
     }
 
-    fun getPkceParams(authType: AUTH_TYPE = AUTH_TYPE.SINGPASS, appAuthOnly: Boolean) {
-
-        currentAuthType = authType
-
-        val coroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
-            Log.e(
-                "createAuthorizationServ",
-                throwable.message ?: "error occurred during createAuthorizationServiceIntent",
-                throwable
-            )
-            _buttonEnabledState.value = true
-            updateAuthCode(ERROR_AUTH_CODE_TEXT.format("Error createAuthorizationServiceIntent - (${throwable.message})"))
-        }
-
-        viewModelScope.launch(Dispatchers.IO + coroutineExceptionHandler) {
-
-            _buttonEnabledState.value = false
-
-            updateAuthCode("Getting PKCE params...")
-            _idTokenState.value = DEFAULT_ID_TOKEN_TEXT
-
-//            val sessionVerifier = getCodeVerifier()
-//            val sessionChallenge = getCodeChallenge(sessionVerifier)
-            val clientId: String
-            val scope: String
-            val appCheckToken = Firebase.appCheck.getAppCheckToken(false).await()
-
-            val response = when (authType) {
-                AUTH_TYPE.USERINFO -> {
-
-                    clientId = app.getString(R.string.userinfo_client_id)
-                    scope = app.getString(R.string.userinfo_scope)
-
-                    ndiOidcService.getPkceSessionParameters(
-                        appCheckToken = appCheckToken.token,
-                        authType = AUTH_TYPE.USERINFO
-                    )
-                }
-                AUTH_TYPE.SINGPASS -> {
-
-                    clientId = app.getString(R.string.client_id)
-                    scope = app.getString(R.string.auth_scope)
-
-                    ndiOidcService.getPkceSessionParameters(
-                        appCheckToken = appCheckToken.token,
-                        authType = AUTH_TYPE.SINGPASS
-                    )
-                }
-                AUTH_TYPE.SFV -> {
-
-                    clientId = app.getString(R.string.sfv_client_id)
-                    scope = app.getString(R.string.sfv_scope)
-
-                    ndiOidcService.getPkceSessionParameters(
-                        appCheckToken = appCheckToken.token,
-                        authType = AUTH_TYPE.SFV
-                    )
-                }
-            }
-
-            if (response.isSuccessful) {
-
-                val _pkceSessionParametersResponse = SessionParametersResponse.PkceSessionParametersResponse.createInstance(
-                    pkceSessionParametersResponse = response.body(),
-                    authType = authType
-                )
-
-                pkceSessionParametersResponse = _pkceSessionParametersResponse
-
-                _pkceSessionParametersResponse?.run {
-                    _authState.tryEmit(
-                        LaunchAuthState.LAUNCH(
-                            singpassLoginParam = LoginParams.SingpassLoginParam(
-                                nonce = nonce,
-                                state = state,
-                                codeChallenge = codeChallenge,
-                                codeChallengeMethod = codeChallengeMethod,
-                                clientId = clientId,
-                                scope = scope,
-                                redirectUri = app.getString(R.string.redirect_uri).toUri(),
-                                useAppAuthAlways = appAuthOnly,
-                                customTabAppBarColor = ContextCompat.getColor(getApplication(), R.color.appbarcolor),
-                                customTabAppBarColorDark = ContextCompat.getColor(getApplication(), R.color.appbarcolordark),
-                                customTabNavigationBarColor = ContextCompat.getColor(getApplication(), R.color.appbarcolor),
-                                customTabNavigationBarColorDark = ContextCompat.getColor(getApplication(), R.color.appbarcolordark)
-                            )
-                        )
-                    )
-                }
-            } else {
-                _buttonEnabledState.value = true
-                updateAuthCode(ERROR_AUTH_CODE_TEXT.format("Unable to get PKCE params! - (${response.code()})"))
-            }
-        }
-    }
-
     fun reset() {
         _buttonEnabledState.value = true
         _authCodeState.value = DEFAULT_AUTH_CODE_TEXT
         _idTokenState.value = DEFAULT_ID_TOKEN_TEXT
-        authService = null
-        pkceSessionParametersResponse = null
+        fapiSessionParametersResponse = null
     }
 
     companion object {

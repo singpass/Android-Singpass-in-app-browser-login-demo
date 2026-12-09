@@ -1,7 +1,6 @@
 package sg.ndi.sample.activity
 
 import android.content.res.Configuration.UI_MODE_NIGHT_YES
-import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -39,7 +38,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
-import androidx.compose.material.Checkbox
 import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
@@ -54,7 +52,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -140,8 +137,6 @@ class MainActivity : ComponentActivity() {
         setContent {
             NDIRpSampleTheme {
 
-                var useAppAuthOnlyChecked by remember { mutableStateOf(false) }
-                var useFapi2 by remember { mutableStateOf(false) }
                 val screenState = viewModel.authState.collectAsStateWithLifecycle()
 
                 MainScreen(
@@ -149,38 +144,18 @@ class MainActivity : ComponentActivity() {
                     idToken = viewModel.idTokenState.value,
                     buttonEnabled = viewModel.buttonEnabledState.value,
                     spmInstalled = viewModel.spmInstalledState.value,
-                    useAppAuthOnly = useAppAuthOnlyChecked,
-                    useFapi2 = useFapi2,
                     screenState = screenState.value,
                     refreshButtonClick = {
                         viewModel.reset()
                     },
                     loginButtonClick = {
-                        if (useFapi2) {
-                            viewModel.getFapiRequestUri(AUTH_TYPE.SINGPASS, useAppAuthOnlyChecked)
-                        } else {
-                            viewModel.getPkceParams(AUTH_TYPE.SINGPASS, useAppAuthOnlyChecked)
-                        }
+                        viewModel.getFapiRequestUri(AUTH_TYPE.SINGPASS)
                     },
                     userinfoButtonClick = {
-                        if (useFapi2) {
-                            viewModel.getFapiRequestUri(AUTH_TYPE.USERINFO, useAppAuthOnlyChecked)
-                        } else {
-                            viewModel.getPkceParams(AUTH_TYPE.USERINFO, useAppAuthOnlyChecked)
-                        }
+                        viewModel.getFapiRequestUri(AUTH_TYPE.USERINFO)
                     },
                     sfvButtonClick = {
-                        if (useFapi2) {
-                            viewModel.getFapiRequestUri(AUTH_TYPE.SFV, useAppAuthOnlyChecked)
-                        } else {
-                            viewModel.getPkceParams(AUTH_TYPE.SFV, useAppAuthOnlyChecked)
-                        }
-                    },
-                    useAppAuthOnlyCheckChange = {
-                        useAppAuthOnlyChecked = it
-                    },
-                    useFapi2CheckChange = {
-                        useFapi2 = it
+                        viewModel.getFapiRequestUri(AUTH_TYPE.SFV)
                     },
                     logout = { viewModel.logout() }
                 )
@@ -200,15 +175,11 @@ private fun MainScreen(
     idToken: String,
     buttonEnabled: Boolean,
     spmInstalled: Boolean,
-    useAppAuthOnly: Boolean,
-    useFapi2: Boolean,
     screenState: LaunchAuthState,
     refreshButtonClick: () -> Unit,
     loginButtonClick: () -> Unit,
     userinfoButtonClick: () -> Unit,
     sfvButtonClick: () -> Unit,
-    useAppAuthOnlyCheckChange: (Boolean) -> Unit,
-    useFapi2CheckChange: (Boolean) -> Unit,
     logout: () -> Unit
 ) {
 
@@ -300,36 +271,6 @@ private fun MainScreen(
                                         .animateContentSize()
                                         .animateItem()
                                 )
-                            }
-
-                            item(key = ListItems.APPAUTH_CHECKBOX) {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            "Use AppAuth only"
-                                        )
-                                        Checkbox(
-                                            checked = useAppAuthOnly,
-                                            onCheckedChange = useAppAuthOnlyCheckChange,
-                                        )
-                                    }
-                                }
-                            }
-
-                            item(key = ListItems.FAPI_CHECKBOX) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        "FAPI2"
-                                    )
-                                    Checkbox(
-                                        checked = useFapi2,
-                                        onCheckedChange = useFapi2CheckChange,
-                                    )
-                                }
                             }
 
                             item {
@@ -631,8 +572,6 @@ fun InitialPreview() {
             idToken = idTokenState.value,
             buttonEnabled = buttonEnabledState.value,
             spmInstalled = spmInstalledState.value,
-            useAppAuthOnly = false,
-            useFapi2 = false,
             screenState = LaunchAuthState.INITIAL,
             refreshButtonClick = { },
             loginButtonClick = {
@@ -640,8 +579,6 @@ fun InitialPreview() {
             },
             userinfoButtonClick = { },
             sfvButtonClick = { },
-            useAppAuthOnlyCheckChange = { },
-            useFapi2CheckChange = { },
             logout = { }
         )
     }
@@ -662,8 +599,6 @@ fun LoggedOutPreview() {
             idToken = idTokenState.value,
             buttonEnabled = buttonEnabledState.value,
             spmInstalled = spmInstalledState.value,
-            useAppAuthOnly = false,
-            useFapi2 = false,
             screenState = LaunchAuthState.LOGGED_OUT,
             refreshButtonClick = { },
             loginButtonClick = {
@@ -671,8 +606,6 @@ fun LoggedOutPreview() {
             },
             userinfoButtonClick = { },
             sfvButtonClick = { },
-            useAppAuthOnlyCheckChange = { },
-            useFapi2CheckChange = { },
             logout = { }
         )
     }
@@ -693,8 +626,6 @@ fun LoginPreview() {
             idToken = idTokenState.value,
             buttonEnabled = buttonEnabledState.value,
             spmInstalled = spmInstalledState.value,
-            useAppAuthOnly = false,
-            useFapi2 = false,
             screenState = LaunchAuthState.LOGIN_SUCCESS("S1234567A"),
             refreshButtonClick = { },
             loginButtonClick = {
@@ -702,8 +633,6 @@ fun LoginPreview() {
             },
             userinfoButtonClick = { },
             sfvButtonClick = { },
-            useAppAuthOnlyCheckChange = { },
-            useFapi2CheckChange = { },
             logout = { }
         )
     }

@@ -7,23 +7,18 @@ import android.widget.Toast
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
-import com.google.firebase.Firebase
-import com.google.firebase.appcheck.appCheck
-import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
-import com.google.firebase.initialize
+import sg.ndi.tokenprovider.TokenProvider
+import sg.ndi.tokenprovider.TokenProviderFactory
 
 val Application.dataStore: DataStore<Preferences> by preferencesDataStore(name = "session")
 
 class App : Application() {
 
+    val tokenProvider: TokenProvider by lazy { TokenProviderFactory.create() }
+
     override fun onCreate() {
         super.onCreate()
-        Firebase.initialize(this)
-        Firebase.appCheck.installAppCheckProviderFactory(
-            if (BuildConfig.DEBUG) DebugAppCheckProviderFactory.getInstance()
-            else PlayIntegrityAppCheckProviderFactory.getInstance()
-        )
+        tokenProvider.initialize(this, BuildConfig.DEBUG)
     }
 
     companion object {

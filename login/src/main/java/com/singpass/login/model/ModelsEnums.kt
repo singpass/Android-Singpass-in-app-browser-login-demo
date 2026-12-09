@@ -14,8 +14,14 @@ sealed class AuthState {
         val redirectUri: Uri,
         val consumed: Boolean = false
     ) : AuthState()
-    data class AppAuth(
-        val customTabsIntent: Intent,
+    data class CustomTab(
+        val customTabsIntent: CustomTabsIntent,
+        val authorizationEndpointUri: Uri,
+        val consumed: Boolean = false
+    ) : AuthState()
+    data class ExternalBrowser(
+        val browserIntent: Intent,
+        val authorizationEndpointUri: Uri,
         val consumed: Boolean = false
     ) : AuthState()
 
